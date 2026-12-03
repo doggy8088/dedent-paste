@@ -28,7 +28,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Tests named `markdown_fix_*` in `src/lib.rs` exercise `markdown_fixer::fix_document`. Their expected text comes from the reference `markdown-fixer.mjs` run with `ignoreRules: ['MDX002', 'MDX003']`, so a failure there is a parity bug to report to markdown-fixer rather than a wrong expectation. `normalize_keeps_non_markdown_dedent_output_byte_identical` replays every input of the dedent tests through `normalize_text` and requires byte-identical output for everything that is not detected as Markdown.
+Tests named `markdown_fix_*` in `src/lib.rs` exercise `markdown_fixer::fix_document`. Their expected text comes from the reference `markdown-fixer.mjs` run with `ignoreRules: ['MDX002', 'MDX003']` and `cjkTypography: true`, so a failure there is a parity bug to report to markdown-fixer rather than a wrong expectation. `normalize_changes_non_markdown_output_only_by_cjk_spacing` replays every input of the dedent tests through `normalize_text` and requires that text not detected as Markdown either stays byte-identical or differs only in ASCII spacing and paired full-width parentheses (the CJK prose pass). It also requires `normalize_text(input, false)` to stay byte-identical, because `--no-markdown` is the master switch.
 
 ## Installer behavior
 
@@ -138,11 +138,12 @@ Windows and other platforms implement `wait_for_modifiers_released` and `try_loc
 `lib.rs::normalize_text(input, markdown)` is the pure text pipeline shared by macOS and Windows:
 
 1. `dedent_text` (including prompt unwrapping and the single-line trailing-newline rule).
-2. If `markdown` is enabled, `markdown_fixer::detect::looks_like_markdown` on the dedented text. Detection is deliberately conservative: code, logs, stack traces, diffs, JSON, YAML, TOML and XML are vetoed, and non-Markdown text is returned exactly as `dedent_text` produced it.
-3. For Markdown, `markdown_fixer::fix_document` runs on the text without its trailing newlines, with `MDX002` (line endings) and `MDX003` (final newline) disabled so CRLF clipboards and the dedent trailing-newline behavior survive. The original trailing newlines are then re-attached.
-4. If markdown-fixer refuses (structural errors such as an unclosed HTML comment), the dedented text is used; this is not an error.
+2. If `markdown` is enabled, `markdown_fixer::detect::looks_like_markdown` on the dedented text. Detection is deliberately conservative: code, logs, stack traces, diffs, JSON, YAML, TOML and XML are vetoed.
+3. If the text is not Markdown, `looks_like_cjk_prose` (in `src/lib.rs`) decides whether the CJK prose pass runs. It requires a Han majority (at least 25% of visible characters), CJK sentence punctuation, and no structural, log, `key: value` or `name = value` lines. When it passes, `fix_document` runs with `rules: ["MDX091"]` only, so no other rule can touch non-Markdown text, and `only_cjk_spacing_changed` rejects the result unless every difference is ASCII spacing or a paired full-width parenthesis. Anything else falls back to the dedented text.
+4. For Markdown, `markdown_fixer::fix_document` runs on the text without its trailing newlines, with `MDX002` (line endings) and `MDX003` (final newline) disabled so CRLF clipboards and the dedent trailing-newline behavior survive, while `heading_list_blank_lines` (`MDX033`) and `cjk_typography` (`MDX091`, Han/ASCII spacing and paired full-width parentheses) stay enabled. The original trailing newlines are then re-attached.
+5. If markdown-fixer refuses (structural errors such as an unclosed HTML comment), the dedented text is used; this is not an error.
 
-`--no-markdown` or `DEDENT_PASTE_MARKDOWN=0` / `false` / `off` / `no` disables steps 2 to 4. Other values, including an empty value, leave it enabled. The log line records only whether Markdown was detected, the detection signal names, the fix result, and sizes.
+`--no-markdown` or `DEDENT_PASTE_MARKDOWN=0` / `false` / `off` / `no` disables steps 2 to 5, including the CJK prose pass. Other values, including an empty value, leave it enabled. The log line records only whether Markdown was detected, the detection signal names, the fix result, whether the CJK prose pass changed the text, and sizes.
 
 ## CI/CD
 

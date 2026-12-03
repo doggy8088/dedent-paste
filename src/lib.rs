@@ -78,6 +78,8 @@ pub struct NormalizeOutcome {
     /// `markdown-fixer` refused to fix (structural error); the dedented text
     /// is used unchanged.
     pub refused: bool,
+    /// CJK typography was applied to prose that is not Markdown.
+    pub cjk_fixed: bool,
 }
 
 /// Dedent `input`, then, when `markdown` is enabled and the result looks like
@@ -94,6 +96,7 @@ pub fn normalize_text(input: &str, markdown: bool) -> NormalizeOutcome {
         signals: Vec::new(),
         markdown_fixed: false,
         refused: false,
+        cjk_fixed: false,
     };
 
     if markdown {
@@ -102,6 +105,17 @@ pub fn normalize_text(input: &str, markdown: bool) -> NormalizeOutcome {
         outcome.signals = detection.signals;
     }
     if !outcome.markdown_detected {
+        // Prose that no Markdown detector will ever accept can still get CJK
+        // typography (Han/ASCII spacing and ASCII parentheses); see
+        // `cjk_prose_fix`. `markdown` is the master switch, so `--no-markdown`
+        // also disables this.
+        if markdown {
+            if let Some(text) = cjk_prose_fix(&dedented) {
+                outcome.cjk_fixed = true;
+                outcome.text = text;
+                return outcome;
+            }
+        }
         outcome.text = dedented;
         return outcome;
     }
@@ -113,6 +127,7 @@ pub fn normalize_text(input: &str, markdown: bool) -> NormalizeOutcome {
     let options = markdown_fixer::Options {
         ignore_rules: Some(MARKDOWN_IGNORED_RULES.map(String::from).to_vec()),
         heading_list_blank_lines: true,
+        cjk_typography: true,
         ..markdown_fixer::Options::default()
     };
     let fixed = markdown_fixer::fix_document(body, &options);
@@ -375,6 +390,203 @@ fn strip_trailing_newlines(mut input: &str) -> &str {
             return input;
         }
     }
+}
+
+/// `markdown-fixer` rule that normalizes CJK typography.
+const CJK_RULE: &str = "MDX091";
+
+/// Han characters a text needs before CJK typography is worth running.
+const MIN_HAN_FOR_PROSE: usize = 2;
+
+/// Apply CJK typography to prose that was not detected as Markdown.
+///
+/// Returns `None` when the text does not look like prose, when `markdown-fixer`
+/// refuses, or when the result would change something other than ASCII spacing
+/// and paired full-width parentheses.
+fn cjk_prose_fix(dedented: &str) -> Option<String> {
+    if !looks_like_cjk_prose(dedented) {
+        return None;
+    }
+    let body = strip_trailing_newlines(dedented);
+    let trailing_newlines = &dedented[body.len()..];
+    let options = markdown_fixer::Options {
+        // Only MDX091: this path must never apply any other rule to text that
+        // is not Markdown.
+        rules: Some(vec![CJK_RULE.to_string()]),
+        cjk_typography: true,
+        ..markdown_fixer::Options::default()
+    };
+    let fixed = markdown_fixer::fix_document(body, &options);
+    if fixed.refused {
+        return None;
+    }
+    let fixed_body = strip_trailing_newlines(&fixed.text);
+    if !only_cjk_spacing_changed(body, fixed_body) {
+        return None;
+    }
+    let text = format!("{fixed_body}{trailing_newlines}");
+    (text != dedented).then_some(text)
+}
+
+/// Compare two texts while ignoring ASCII spaces and treating full-width
+/// parentheses as ASCII, so any difference outside CJK spacing is rejected.
+fn only_cjk_spacing_changed(before: &str, after: &str) -> bool {
+    fn core(text: &str) -> impl Iterator<Item = char> + '_ {
+        text.chars().filter(|ch| *ch != ' ').map(|ch| match ch {
+            '\u{FF08}' => '(',
+            '\u{FF09}' => ')',
+            other => other,
+        })
+    }
+    core(before).eq(core(after))
+}
+
+/// True when `text` looks like natural-language CJK prose rather than code,
+/// logs, diffs or structured data.
+///
+/// This gate exists because Markdown detection rejects ordinary prose, while
+/// the CJK rule is still useful there. It is deliberately conservative: any
+/// line that resembles a machine format makes the whole text ineligible.
+fn looks_like_cjk_prose(text: &str) -> bool {
+    let mut han = 0usize;
+    let mut cjk_punctuation = 0usize;
+    let mut visible = 0usize;
+    let mut code_punctuation = 0usize;
+    let mut key_value_lines = 0usize;
+    let mut assignment_lines = 0usize;
+
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_structural_line(trimmed) || looks_like_log_line(trimmed) {
+            return false;
+        }
+        if is_ascii_key_value(trimmed) {
+            key_value_lines += 1;
+        }
+        if is_assignment(trimmed) {
+            assignment_lines += 1;
+        }
+        for ch in trimmed.chars() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            visible += 1;
+            if is_han(ch) {
+                han += 1;
+            } else if is_cjk_punctuation(ch) {
+                cjk_punctuation += 1;
+            } else if matches!(
+                ch,
+                '{' | '}' | '[' | ']' | '<' | '>' | '|' | '\\' | '`' | '=' | '$'
+            ) {
+                code_punctuation += 1;
+            }
+        }
+    }
+
+    // A quarter of the visible characters must be Han: real CJK prose clears
+    // this easily, while code or a command with a quoted Chinese string does
+    // not (the Han is a small minority there).
+    han >= MIN_HAN_FOR_PROSE
+        && han * 4 >= visible.max(1)
+        && cjk_punctuation > 0
+        && key_value_lines < 2
+        && assignment_lines < 2
+        && code_punctuation * 10 <= visible.max(1)
+}
+
+fn is_structural_line(trimmed: &str) -> bool {
+    trimmed.starts_with("```")
+        || trimmed.starts_with("~~~")
+        || trimmed.starts_with('|')
+        || trimmed.starts_with('<')
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.starts_with('}')
+        || trimmed.starts_with(']')
+        || trimmed == "---"
+        || trimmed == "+++"
+        || trimmed.starts_with("--- ")
+        || trimmed.starts_with("+++ ")
+        || trimmed.starts_with("@@")
+        || trimmed.starts_with("diff ")
+}
+
+fn looks_like_log_line(trimmed: &str) -> bool {
+    if has_iso_date_prefix(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("traceback (most recent call last)") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix('[') {
+        if let Some((level, _)) = rest.split_once(']') {
+            if matches!(
+                level,
+                "error" | "warn" | "warning" | "info" | "debug" | "trace"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_iso_date_prefix(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 10
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn is_ascii_key_value(trimmed: &str) -> bool {
+    let Some((key, value)) = trimmed.split_once(": ") else {
+        return false;
+    };
+    !value.trim().is_empty()
+        && !key.is_empty()
+        && !key.chars().any(is_han)
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '"' | '\''))
+}
+
+fn is_assignment(trimmed: &str) -> bool {
+    let Some((name, _)) = trimmed.split_once('=') else {
+        return false;
+    };
+    let name = name.trim();
+    !name.is_empty()
+        && !name.chars().any(is_han)
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+}
+
+/// Same ranges as `markdown-fixer`'s typography rule.
+fn is_han(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3007 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+            | 0xF900..=0xFA6D | 0xFA70..=0xFAD9
+            | 0x20000..=0x2A6DF | 0x2A700..=0x2B81D | 0x2B820..=0x2CEAD
+            | 0x2CEB0..=0x2EBE0 | 0x2EBF0..=0x2EE5D | 0x2F800..=0x2FA1D
+            | 0x30000..=0x3134A | 0x31350..=0x33479
+    )
+}
+
+fn is_cjk_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '，' | '、' | '；' | '：' | '！' | '？' | '「' | '」' | '『' | '』' | '（' | '）'
+    )
 }
 
 fn remove_prefix_whitespace(line: &str, width: usize) -> &str {
@@ -1517,6 +1729,7 @@ mod tests {
                 signals: vec!["list", "emphasis", "syntax-error"],
                 markdown_fixed: true,
                 refused: false,
+                cjk_fixed: false,
             }
         );
     }
@@ -1567,6 +1780,8 @@ mod tests {
     fn markdown_fix_repairs_quote_wrapped_emphasis() {
         // `**「X」**` 的成對全形引號會讓 CommonMark 無法配對強調；markdown-fixer
         // （oracle v1.2.0 起）把兩個引號移到 `**` 外，`「**X**」` 才會正常顯示粗體。
+        // MDX091（oracle v1.5.0 起，本專案預設啟用）再依 CJK 排版規則，把成對全形
+        // 圓括號換成 ASCII 括號。期望值由 reference markdown-fixer.mjs 1.5.0 產生。
         let input = "如果您的 Microsoft 帳戶啟用了**「無密碼帳戶」**，請先為帳戶建立密碼：\n1. 前往 [account.microsoft.com/security](https://account.microsoft.com/security) 並登入。\n2. 在「**證明您身分的方式**」（或「**其他安全性選項**」）下方，檢查「**無密碼帳戶 (Passwordless account)**」是否為開啟。若是開啟狀態，請將其**關閉**並設定一組 Microsoft 帳戶密碼。\n";
         let outcome = normalize_text(input, true);
         assert!(outcome.markdown_detected);
@@ -1574,11 +1789,70 @@ mod tests {
         assert!(!outcome.refused);
         assert_eq!(
             outcome.text,
-            "如果您的 Microsoft 帳戶啟用了「**無密碼帳戶**」，請先為帳戶建立密碼：\n1. 前往 [account.microsoft.com/security](https://account.microsoft.com/security) 並登入。\n2. 在「**證明您身分的方式**」（或「**其他安全性選項**」）下方，檢查「**無密碼帳戶 (Passwordless account)**」是否為開啟。若是開啟狀態，請將其**關閉**並設定一組 Microsoft 帳戶密碼。\n"
+            "如果您的 Microsoft 帳戶啟用了「**無密碼帳戶**」，請先為帳戶建立密碼：\n1. 前往 [account.microsoft.com/security](https://account.microsoft.com/security) 並登入。\n2. 在「**證明您身分的方式**」(或「**其他安全性選項**」) 下方，檢查「**無密碼帳戶 (Passwordless account)**」是否為開啟。若是開啟狀態，請將其**關閉**並設定一組 Microsoft 帳戶密碼。\n"
         );
         // 單邊引號與跨行的形狀仍然只報告，不改寫。
         let one_sided = "這是**「引號**文字\n第二行\n";
         assert_eq!(normalize_text(one_sided, true).text, one_sided);
+    }
+
+    #[test]
+    fn markdown_fix_applies_cjk_typography() {
+        // MDX091（oracle v1.5.0 起，本專案預設啟用）會在漢字與英數字之間補上空白，
+        // 並把成對的全形圓括號換成 ASCII 括號。期望值由 reference
+        // markdown-fixer.mjs 1.5.0（`cjkTypography: true`）產生。
+        let input =
+            "# 標題\n\n用cargo建置（release），支援macOS與Windows。\n\n- 項目一\n- 項目二\n";
+        assert_eq!(
+            normalize_text(input, true).text,
+            "# 標題\n\n用 cargo 建置 (release)，支援 macOS 與 Windows。\n\n- 項目一\n- 項目二\n"
+        );
+        // 行內 code 內的括號與間距不改寫。
+        let inline_code = "# 標題\n\n函式 `foo（x）` 保持不動\n\n- 項目一\n- 項目二\n";
+        assert_eq!(normalize_text(inline_code, true).text, inline_code);
+    }
+
+    #[test]
+    fn cjk_typography_applies_to_plain_prose() {
+        // 一般中文段落不會被判定為 Markdown，但仍套用 CJK 排版（MDX091）。
+        // 期望值由 reference markdown-fixer.mjs 1.5.0（`cjkTypography: true`）產生。
+        let input = "macOS 和 Apple 各平台上的系統常駐服務（daemon）；它同時實作 mDNS（Multicast DNS） 與 DNS-SD（DNS Service Discovery） 這兩個協定，而這兩者合起來，就是 Bonjour 的技術基礎。";
+        let outcome = normalize_text(input, true);
+        assert!(!outcome.markdown_detected);
+        assert!(!outcome.markdown_fixed);
+        assert!(outcome.cjk_fixed);
+        assert_eq!(
+            outcome.text,
+            "macOS 和 Apple 各平台上的系統常駐服務 (daemon)；它同時實作 mDNS (Multicast DNS) 與 DNS-SD (DNS Service Discovery) 這兩個協定，而這兩者合起來，就是 Bonjour 的技術基礎。"
+        );
+        // 原本已用半角括號的句子只補空白。
+        assert_eq!(
+            normalize_text("系統常駐服務(daemon)，請參考。", true).text,
+            "系統常駐服務 (daemon)，請參考。"
+        );
+        // `--no-markdown` 是總開關，連 CJK 排版也一併關閉。
+        assert_eq!(normalize_text(input, false).text, input);
+    }
+
+    #[test]
+    fn cjk_typography_skips_machine_formats() {
+        // 程式碼、log、diff、JSON、YAML、XML 與指令都不套用 CJK 排版。
+        let inputs = [
+            "fn main() {\n    println!(\"中文（測試）\");\n}",
+            "def f(x):\n    return {\"中文（測試）\": x}",
+            "2026-12-01T00:56:02Z [info] 中文（測試）完成",
+            "{\n  \"name\": \"中文（測試）\",\n  \"ok\": true\n}",
+            "name: 中文（測試）\nversion: 1\nok: true",
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-中文（測試）\n+中文(測試)",
+            "<note>\n  <body>中文（測試）</body>\n</note>",
+            "git commit -m \"中文（測試）\" --no-verify",
+            "```\n中文（測試）\n```",
+        ];
+        for input in inputs {
+            let outcome = normalize_text(input, true);
+            assert!(!outcome.cjk_fixed, "{input:?} -> {:?}", outcome.text);
+            assert_eq!(outcome.text, dedent_text(input), "{input:?}");
+        }
     }
 
     #[test]
@@ -1649,6 +1923,7 @@ mod tests {
                 signals: Vec::new(),
                 markdown_fixed: false,
                 refused: false,
+                cjk_fixed: false,
             }
         );
     }
@@ -1716,17 +1991,18 @@ mod tests {
     const EXISTING_MARKDOWN_INPUT_PREFIXES: &[&str] = &["▸ Thought for 12s"];
 
     #[test]
-    fn normalize_keeps_non_markdown_dedent_output_byte_identical() {
+    fn normalize_changes_non_markdown_output_only_by_cjk_spacing() {
         for input in EXISTING_DEDENT_INPUTS {
             if EXISTING_MARKDOWN_INPUT_PREFIXES
                 .iter()
                 .any(|prefix| input.starts_with(prefix))
             {
-                // markdown-fixer separates the heading from the rule above it
-                // and, since oracle v1.2.0, moves the paired full-width quotes
-                // outside the emphasis CommonMark cannot pair. Both expected
-                // texts were produced by the reference markdown-fixer.mjs with
-                // `ignoreRules: ['MDX002', 'MDX003']`.
+                // markdown-fixer separates the heading from the rule above it,
+                // moves the paired full-width quotes outside the emphasis
+                // CommonMark cannot pair, and (MDX091) rewrites paired
+                // full-width parentheses as ASCII ones. The expected text was
+                // produced by the reference markdown-fixer.mjs 1.5.0 with
+                // `ignoreRules: ['MDX002', 'MDX003']` and `cjkTypography: true`.
                 let outcome = normalize_text(input, true);
                 assert!(outcome.markdown_detected && !outcome.refused, "{outcome:?}");
                 assert_eq!(
@@ -1735,7 +2011,11 @@ mod tests {
                         .replace("──────\n###", "──────\n\n###")
                         .replace(
                             "**「局部結構化（Micro-format / Key-Value）」**",
-                            "「**局部結構化（Micro-format / Key-Value）**」",
+                            "「**局部結構化 (Micro-format / Key-Value)**」",
+                        )
+                        .replace(
+                            "結構化輸出（Structured Output）確實",
+                            "結構化輸出 (Structured Output) 確實",
                         )
                 );
                 continue;
@@ -1746,8 +2026,21 @@ mod tests {
                 "unexpectedly detected as Markdown: {input:?} {:?}",
                 outcome.signals
             );
-            assert_eq!(outcome.text, dedent_text(input), "{input:?}");
-            assert_eq!(normalize_text(input, false).text, dedent_text(input));
+            assert!(!outcome.markdown_fixed, "{input:?}");
+            let dedented = dedent_text(input);
+            if outcome.cjk_fixed {
+                // Prose may only gain ASCII spacing / ASCII parentheses.
+                assert_ne!(outcome.text, dedented, "{input:?}");
+                assert!(
+                    only_cjk_spacing_changed(&dedented, &outcome.text),
+                    "non-CJK change for {input:?}: {:?}",
+                    outcome.text
+                );
+            } else {
+                assert_eq!(outcome.text, dedented, "{input:?}");
+            }
+            // `--no-markdown` is the master switch and must stay byte-identical.
+            assert_eq!(normalize_text(input, false).text, dedented, "{input:?}");
         }
     }
 

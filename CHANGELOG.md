@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+- 相依：將 `markdown-fixer` 升級至 `0.2.0`（oracle v1.5.0）。
+- Markdown 自動修正預設啟用 CJK 排版（`markdown-fixer` `MDX091`）：會在漢字與英數字之間補上空白（`用cargo建置` → `用 cargo 建置`），並把成對的全形圓括號換成 ASCII 括號（`中英混排（English）` → `中英混排 (English)`）。全形引號 `「」` 與其他全形標點維持不變，行內 code、連結網址與數學式內不套用；非 Markdown 文字的輸出仍與只移除縮排時完全相同。
+- CJK 排版也套用在一看就是一般中文段落的文字上（不再只限於 Markdown）：`looks_like_cjk_prose` 會排除程式碼、log、stack trace、diff、JSON、YAML、TOML、XML 與指令列，只以 `MDX091` 這條規則處理，並用 `only_cjk_spacing_changed` 確認只動到 ASCII 空白與成對全形括號，否則一律回到只移除縮排的結果。`--no-markdown` 仍可整項關閉。
+
 ## 0.6.6
 
 - 相依：將 `markdown-fixer` 升級至 `0.1.3`。

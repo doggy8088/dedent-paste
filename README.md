@@ -305,12 +305,14 @@ return
 
 ## Markdown 自動修正
 
-從 AI 聊天介面、終端機或網頁複製的 Markdown 常有一些小毛病，例如 `#標題` 少了空白、`**標籤：**內容` 這種在 CommonMark 無法正確顯示的粗體、`-項目` 少了空白的清單、過多的空行。`dedent-paste` 移除縮排之後，會先判斷文字是否為 Markdown，是的話再用 [markdown-fixer](https://github.com/doggy8088/markdown-fixer) 套用安全修正，例如：
+從 AI 聊天介面、終端機或網頁複製的 Markdown 常有一些小毛病，例如 `#標題` 少了空白、`**標籤：**內容` 這種在 CommonMark 無法正確顯示的粗體、`-項目` 少了空白的清單、過多的空行、中英文之間沒有空格。`dedent-paste` 移除縮排之後，會先判斷文字是否為 Markdown，是的話再用 [markdown-fixer](https://github.com/doggy8088/markdown-fixer) 套用安全修正，例如：
 
 ```text
 #標題                    →  # 標題
 **重點：**說明           →  **重點**：說明
 -項目一                  →  - 項目一
+用cargo建置              →  用 cargo 建置
+中英混排（English）      →  中英混排 (English)
 ```
 
 Markdown 偵測刻意**保守**，寧可漏判也不誤判：
@@ -318,10 +320,13 @@ Markdown 偵測刻意**保守**，寧可漏判也不誤判：
 - 只有同時出現足夠的 Markdown 特徵（標題、清單、表格、fenced code、連結、粗體等）才會套用修正。
 - 看起來像程式碼（Python、shell、Rust、JavaScript、C 等）、log、stack trace、diff、JSON、YAML、TOML、XML 的文字一律不修正，輸出與只移除縮排時完全相同。
 - 修正只動 fenced code、inline code、連結網址與數學式以外的部分。
+- 中英混排（CJK 排版）也會一併整理：在漢字與英數字之間補上空白，並把成對的全形圓括號換成 ASCII 括號（例如 `中英混排（English）` → `中英混排 (English)`、`用cargo建置` → `用 cargo 建置`）。全形引號 `「」` 與其他全形標點不受影響，行內 code 與連結網址內的括號也不會被改寫。
 - 不會改變行尾格式（Windows 剪貼簿的 CRLF 會保留），也不會增加或移除文字結尾的換行字元，結尾換行規則與上面第 4 點相同。
 - 文件有結構錯誤（例如未關閉的 HTML 註解或 frontmatter）時，markdown-fixer 會拒絕修正，此時貼上的就是只移除縮排的文字。
 
-不想要這項行為時，可以用 `--no-markdown` 參數，或設定環境變數 `DEDENT_PASTE_MARKDOWN=0`（也接受 `false`、`off`、`no`）關閉；命令列參數優先。macOS 可以把下面這行加進 `~/.config/dedent-paste/env`（設定方式見〈[在 Karabiner-Elements / AutoHotkey 中設定環境變數](#在-karabiner-elements--autohotkey-中設定環境變數)〉）：
+即使文字**不是** Markdown，只要看起來是一般中文段落（有完整的句子與中文標點），也會套用同一套 CJK 排版整理。程式碼、log、stack trace、diff、JSON、YAML、TOML、XML 與指令列一律不套用；這一步只會調整 ASCII 空白與成對的全形圓括號，不會改動其他字元。
+
+不想要 Markdown 修正與 CJK 排版時，可以用 `--no-markdown` 參數，或設定環境變數 `DEDENT_PASTE_MARKDOWN=0`（也接受 `false`、`off`、`no`）關閉；命令列參數優先。macOS 可以把下面這行加進 `~/.config/dedent-paste/env`（設定方式見〈[在 Karabiner-Elements / AutoHotkey 中設定環境變數](#在-karabiner-elements--autohotkey-中設定環境變數)〉）：
 
 ```sh
 export DEDENT_PASTE_MARKDOWN=0

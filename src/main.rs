@@ -45,8 +45,10 @@ Paste options (may be combined):
       --paste-delay-ms <MS>  Extra delay before the paste keystroke, after the
                              modifier keys are released. Default 0.
       --no-markdown          Only dedent. By default, text that looks like
-                             Markdown is also normalized with markdown-fixer's
-                             safe fixes (code, logs and data are left alone).
+                             Markdown -- and plain CJK prose -- is also
+                             normalized with markdown-fixer's safe fixes,
+                             including CJK spacing (code, logs and data are
+                             left alone).
   Environment equivalents: DEDENT_PASTE_NO_PASTE=1, DEDENT_PASTE_PASTE_DELAY_MS=<MS>,
   DEDENT_PASTE_MARKDOWN=0. Command-line flags take precedence.
 
@@ -335,7 +337,11 @@ fn markdown_summary(settings: &PasteSettings, outcome: &NormalizeOutcome) -> Str
         outcome.signals.join(", ")
     };
     let result = if !outcome.markdown_detected {
-        "not detected"
+        if outcome.cjk_fixed {
+            "not detected, cjk typography fixed"
+        } else {
+            "not detected"
+        }
     } else if outcome.refused {
         "detected, fix refused"
     } else if outcome.markdown_fixed {
@@ -891,6 +897,7 @@ mod tests {
             signals: vec!["atx-heading", "list"],
             markdown_fixed: true,
             refused: false,
+            cjk_fixed: false,
         };
         let summary = markdown_summary(&settings, &outcome);
         assert_eq!(
@@ -918,6 +925,15 @@ mod tests {
         assert_eq!(
             markdown_summary(&settings, &plain),
             "markdown: not detected (signals: none)"
+        );
+
+        let cjk = NormalizeOutcome {
+            cjk_fixed: true,
+            ..plain.clone()
+        };
+        assert_eq!(
+            markdown_summary(&settings, &cjk),
+            "markdown: not detected, cjk typography fixed (signals: none)"
         );
 
         let disabled = PasteSettings {

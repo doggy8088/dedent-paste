@@ -14,7 +14,7 @@ Runtime support:
 
 ## Repository layout
 
-- `src/lib.rs`: pure dedent logic, the `normalize_text` pipeline (dedent, then Markdown detection and `markdown_fixer::fix_document`), and unit tests.
+- `src/lib.rs`: pure dedent logic, the `normalize_text` pipeline (dedent, Markdown detection, the `looks_like_cjk_prose` + `cjk_prose_fix` pass for plain CJK prose, and `markdown_fixer::fix_document`), and unit tests.
 - `src/karabiner.rs`: pure, unit-tested JSON logic for the `--install` / `--uninstall` Karabiner-Elements rule (template from `examples/macos/`, install-path rewriting, rule detection by `shell_command`).
 - `src/main.rs`: command-line parsing (`-h`, `-v`, `-i`, `-u`, `-n`, `--paste-delay-ms`, `--no-markdown`, `update`, `logs`) plus platform clipboard and paste integrations.
 - `src/setup.rs`: file-system side of `--install` / `--uninstall` (asset file, `karabiner.json` backup and rewrite, `karabiner_cli` lint); macOS only.
@@ -48,8 +48,8 @@ Do not introduce new build, lint, or test tools unless the task explicitly requi
 ## Coding guidelines
 
 - Keep the dedent algorithm in `src/lib.rs` pure and covered by unit tests.
-- Markdown fixing must stay conservative: text not detected as Markdown must come out of `normalize_text` byte-identical to `dedent_text`, and the Markdown path must not change line endings or add/remove trailing newlines. Detection heuristics live in the markdown-fixer repo (`crates/markdown-fixer/src/detect.rs`), not here.
-- `markdown-fixer` is a crates.io dependency (`0.1`). Do not commit a path dependency; use `[patch.crates-io]` locally when testing unreleased changes (see `DEVELOPMENT.md`).
+- Markdown fixing must stay conservative: text not detected as Markdown must come out of `normalize_text` byte-identical to `dedent_text`, with one narrow exception — `looks_like_cjk_prose` may run the `MDX091`-only CJK prose pass, which may only change ASCII spacing and paired full-width parentheses (`only_cjk_spacing_changed` enforces this). The Markdown path must not change line endings or add/remove trailing newlines. Markdown detection heuristics live in the markdown-fixer repo (`crates/markdown-fixer/src/detect.rs`); the local `looks_like_cjk_prose` gate is a deliberate exception and must stay conservative.
+- `markdown-fixer` is a crates.io dependency (`0.2`). Do not commit a path dependency; use `[patch.crates-io]` locally when testing unreleased changes (see `DEVELOPMENT.md`).
 - Keep platform-specific clipboard and paste behavior behind `#[cfg(...)]` modules in `src/main.rs`.
 - Preserve current error style: return `Result<_, Box<dyn Error>>` from platform/runtime paths and surface actionable error messages.
 - Treat spaces and tabs as one indentation character each unless intentionally changing the documented behavior.
@@ -60,8 +60,9 @@ Do not introduce new build, lint, or test tools unless the task explicitly requi
 ## Testing expectations
 
 - Add or update unit tests in `src/lib.rs` for dedent behavior changes.
-- For Markdown-path expectations (`markdown_fix_*` tests), generate the expected text with the reference `markdown-fixer.mjs` (`ignoreRules: ['MDX002', 'MDX003']`) instead of guessing.
+- For Markdown-path expectations (`markdown_fix_*` tests), generate the expected text with the reference `markdown-fixer.mjs` (`ignoreRules: ['MDX002', 'MDX003']`, `cjkTypography: true`) instead of guessing.
 - Prefer pure unit tests for text transformation logic; avoid tests that require a live clipboard, Karabiner-Elements, AutoHotkey, or GUI automation.
+- `cjk_typography_*` tests guard the prose gate: plain CJK prose must be fixed, while code, logs, diffs, JSON, YAML, TOML, XML and command lines must stay byte-identical. Add a case there whenever the gate changes.
 - When changing platform integration, consider macOS and Windows behavior separately and preserve unsupported-platform errors.
 
 ## Documentation expectations
